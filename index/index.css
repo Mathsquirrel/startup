@@ -501,8 +501,7 @@ main > section:first-child a:hover {
 	margin-bottom: 28px;
 }
 
-.section-heading h3,
-.news h3 {
+.section-heading h3 {
 	margin: 0;
 	color: var(--burgundy);
 	font-family: 'Fraunces', Georgia, serif;
@@ -527,51 +526,20 @@ main > section:first-child a:hover {
 	background: var(--paper);
 }
 
-.tool h4,
-.news-item h4 {
+.tool h4 {
 	margin: 0 0 10px;
 	color: var(--burgundy);
 	font-family: 'Fraunces', Georgia, serif;
 	font-size: 1.35rem;
 }
 
-.tool p,
-.news-item p {
+.tool p {
 	margin: 0 0 22px;
 	color: var(--muted);
 }
 
 .tool .text-link {
 	font-size: 0.9rem;
-}
-
-.news {
-	display: grid;
-	grid-template-columns: minmax(200px, 0.7fr) 1.3fr;
-	gap: 50px;
-}
-
-.news-list {
-	border-top: 1px solid var(--line);
-}
-
-.news-item {
-	display: grid;
-	grid-template-columns: 120px 1fr;
-	gap: 24px;
-	padding: 20px 0;
-	border-bottom: 1px solid var(--line);
-}
-
-.news-date {
-	color: var(--mint);
-	font-size: 0.8rem;
-	font-weight: 700;
-	text-transform: uppercase;
-}
-
-.news-item h4 {
-	font-size: 1.15rem;
 }
 
 footer {
@@ -623,8 +591,7 @@ footer p {
 		padding-top: 42px;
 	}
 
-	.tools,
-	.news {
+	.tools {
 		grid-template-columns: 1fr;
 	}
 
@@ -646,8 +613,4 @@ footer p {
 		padding-left: 22px;
 	}
 
-	.news-item {
-		grid-template-columns: 1fr;
-		gap: 5px;
-	}
 }
