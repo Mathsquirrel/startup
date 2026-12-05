@@ -84,6 +84,16 @@ function notifyUser(username, message) {
   }
 }
 
+function notifyDeckUsers(deck) {
+  const usernames = new Set([
+    deck.username,
+    ...(deck.collaborators || []).map(({ username }) => username),
+  ].filter((username) => typeof username === 'string').map((username) => username.toLowerCase()));
+  for (const username of usernames) {
+    notifyUser(username, { type: 'decks:refresh' });
+  }
+}
+
 function revokeDeckRoomAccess(deckId, username) {
   const usernameLower = username.toLowerCase();
   for (const socket of deckRooms.get(deckId) || []) {
@@ -247,6 +257,7 @@ async function handleDeckSocketMessage(socket, message) {
     actor: socket.username,
     operationId: message.operationId,
   });
+  notifyDeckUsers(savedDeck);
 }
 
 webSocketServer.on('connection', (socket) => {
