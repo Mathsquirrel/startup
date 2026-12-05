@@ -133,6 +133,6 @@ For this deliverable I did the following. I checked the box `[x]` and added a de
 - [ ] I completed the prerequisites for this deliverable (Simon deployed, GitHub link, Git commits)
 - [x] **Backend listens for WebSocket connection** - The service accepts authenticated WebSocket connections at `/ws`.
 - [x] **Frontend makes WebSocket connection** - Logged-in clients connect through the Vite proxy and reconnect when the connection drops.
-- [x] **Data sent over WebSocket connection** - The service sends each user the live online status of only their friends.
+- [x] **Data sent over WebSocket connection** - The service sends each user the live online status of only their friends. Friends can also share decks with each other and edit them together. Decks are only updated when manually saved
 - [x] **WebSocket data displayed** - The friends list shows each friend's current online/offline state and the live connection state.
 - [x] **Application is fully functional** - Presence updates when friends connect, disconnect, log out, or become friends.
