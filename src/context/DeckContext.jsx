@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { deleteDeckFromService, getAuthToken, getDecks, saveDeckToService } from '../api.js';
 
 export const cardPool = [
@@ -21,31 +21,57 @@ const DeckContext = createContext(null);
 
 export function DeckProvider({ children }) {
   const [decks, setDecks] = useState([]);
-  useEffect(() => {
-    const loadDecks = async () => {
-      const token = getAuthToken();
-      if (!token) {
-        setDecks([]);
-        return;
-      }
-      try {
-        setDecks(await getDecks(token));
-      } catch {
-        setDecks([]);
-      }
-    };
-    loadDecks();
-    window.addEventListener('auth-changed', loadDecks);
-    return () => window.removeEventListener('auth-changed', loadDecks);
+  const [loading, setLoading] = useState(() => Boolean(getAuthToken()));
+  const [error, setError] = useState('');
+  const loadRequest = useRef(0);
+
+  const loadDecks = useCallback(async () => {
+    const requestId = ++loadRequest.current;
+    const token = getAuthToken();
+    if (!token) {
+      setDecks([]);
+      setError('');
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    try {
+      const savedDecks = await getDecks(token);
+      if (requestId !== loadRequest.current || getAuthToken() !== token) return;
+      setDecks(savedDecks);
+    } catch (loadError) {
+      if (requestId !== loadRequest.current || getAuthToken() !== token) return;
+      setError(loadError instanceof Error ? loadError.message : 'Unable to load saved decks.');
+    } finally {
+      if (requestId === loadRequest.current) setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    const reloadOnAuthChange = () => { void loadDecks(); };
+    void loadDecks();
+    window.addEventListener('auth-changed', reloadOnAuthChange);
+    return () => {
+      window.removeEventListener('auth-changed', reloadOnAuthChange);
+      loadRequest.current += 1;
+    };
+  }, [loadDecks]);
 
   const value = useMemo(() => ({
     decks,
+    loading,
+    error,
+    reloadDecks: loadDecks,
     getDeck: (id) => decks.find((deck) => deck.id === id),
     saveDeck: async (deck) => {
       const token = getAuthToken();
       if (!token) throw new Error('Please log in before saving a deck.');
       const savedDeck = await saveDeckToService(deck, token);
+      loadRequest.current += 1;
+      setLoading(false);
+      setError('');
       setDecks((current) => {
         const existing = current.some((item) => item.id === savedDeck.id);
         return existing ? current.map((item) => item.id === savedDeck.id ? savedDeck : item) : [...current, savedDeck];
@@ -55,9 +81,12 @@ export function DeckProvider({ children }) {
       const token = getAuthToken();
       if (!token) throw new Error('Please log in before deleting a deck.');
       await deleteDeckFromService(id, token);
+      loadRequest.current += 1;
+      setLoading(false);
+      setError('');
       setDecks((current) => current.filter((deck) => deck.id !== id));
     },
-  }), [decks]);
+  }), [decks, error, loadDecks, loading]);
 
   return <DeckContext.Provider value={value}>{children}</DeckContext.Provider>;
 }

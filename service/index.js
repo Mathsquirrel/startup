@@ -2,6 +2,7 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import { resolve } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { getCollection } from './database.js';
 
@@ -11,6 +12,7 @@ const server = createServer(app);
 const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 4096 });
 const activeConnections = new Map();
 const authenticatedConnections = new Set();
+const publicDirectory = resolve('public');
 
 app.use(express.json());
 
@@ -543,9 +545,13 @@ app.post('/api/public-deck-views/:name', async (request, response) => {
   response.json({ deckName, count: result?.count || 1 });
 });
 
-app.use(express.static('public'));
+app.use(express.static(publicDirectory));
 
 app.use((request, response) => {
+  if (request.method === 'GET' && request.accepts('html') && request.path !== '/api' && !request.path.startsWith('/api/')) {
+    response.sendFile('index.html', { root: publicDirectory });
+    return;
+  }
   response.status(404).json({ error: 'Route not found.' });
 });
 

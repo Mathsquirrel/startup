@@ -15,7 +15,7 @@ export default function BuilderPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
-  const { getDeck, saveDeck } = useDecks();
+  const { getDeck, saveDeck, loading: decksLoading, error: decksError, reloadDecks } = useDecks();
   const deckId = params.get('deckId');
   const existingDeck = deckId ? getDeck(deckId) : null;
   const [deck, setDeck] = useState(() => existingDeck || location.state?.deck || { id: `deck-${Date.now()}`, name: 'Untitled deck', cards: [] });
@@ -52,6 +52,14 @@ export default function BuilderPage() {
   useEffect(() => {
     if (!params.has('fromDecks')) navigate('/personal-decks', { replace: true });
   }, [navigate, params]);
+
+  useEffect(() => {
+    if (existingDeck) {
+      setDeck(existingDeck);
+    } else if (!deckId) {
+      setDeck(location.state?.deck || { id: `deck-${Date.now()}`, name: 'Untitled deck', cards: [] });
+    }
+  }, [existingDeck, deckId, location.state?.deck]);
 
   useEffect(() => {
     const closeMenu = (event) => {
@@ -154,6 +162,10 @@ export default function BuilderPage() {
   };
 
   if (!params.has('fromDecks')) return null;
+  const loadingSavedDeck = Boolean(deckId && decksLoading && !existingDeck);
+  const failedToLoadDeck = Boolean(deckId && decksError && !existingDeck);
+  const needsLoginForDeck = Boolean(deckId && !getAuthToken() && !existingDeck);
+  const missingDeck = Boolean(deckId && getAuthToken() && !decksLoading && !decksError && !existingDeck);
   const stats = getDeckStats(deck);
   const cardTypeCounts = ['creature', 'instant', 'sorcery', 'artifact', 'enchantment', 'land'].reduce((counts, cardType) => ({
     ...counts,
@@ -164,6 +176,11 @@ export default function BuilderPage() {
 
   return <Layout builder footerText="PDF Decks helps you turn ideas into playable lists.">
     <main className="builder-main">
+      {loadingSavedDeck ? <p role="status">Loading your saved deck...</p>
+        : failedToLoadDeck ? <div role="alert"><p>{decksError}</p><button type="button" onClick={reloadDecks}>Retry</button></div>
+          : needsLoginForDeck ? <div role="alert"><p>Please log in to load this saved deck.</p><button type="button" onClick={() => window.dispatchEvent(new Event('open-login-prompt'))}>Log in</button></div>
+            : missingDeck ? <div role="alert"><p>That saved deck could not be found.</p><button type="button" onClick={() => navigate('/personal-decks')}>Back to my decks</button></div>
+              : <>
       <form className="builder-toolbar" role="search" onSubmit={(event) => event.preventDefault()}>
         <label htmlFor="card-search">Search cards</label>
         <div className="card-search-field">
@@ -212,6 +229,7 @@ export default function BuilderPage() {
         </div>
         <p className="status" aria-live="polite">Creatures: {cardTypeCounts.creature} · Instants: {cardTypeCounts.instant} · Sorceries: {cardTypeCounts.sorcery} · Artifacts: {cardTypeCounts.artifact} · Enchantments: {cardTypeCounts.enchantment} · Lands: {cardTypeCounts.land} · Total: {stats.total}</p>
       </section>
+            </>}
     </main>
   </Layout>;
 }

@@ -15,6 +15,8 @@ export function Header({ builder = false }) {
   const [collapsed, setCollapsed] = useState(false);
   const [username, setUsername] = useState('');
   const [loggedIn, setLoggedIn] = useState(() => Boolean(getAuthToken()));
+  const [authChecking, setAuthChecking] = useState(() => Boolean(getAuthToken()));
+  const [authRetry, setAuthRetry] = useState(0);
   const [onlineFriends, setOnlineFriends] = useState(() => new Set());
   const [presenceStatus, setPresenceStatus] = useState('offline');
   const [password, setPassword] = useState('');
@@ -54,34 +56,70 @@ export function Header({ builder = false }) {
 
   useEffect(() => {
     const token = getAuthToken();
-    if (!token) return undefined;
-    Promise.all([getCurrentUser(token), getFriends(token)]).then(([user, friendState]) => {
+    if (!token) {
+      setAuthChecking(false);
+      return undefined;
+    }
+
+    let active = true;
+    setAuthChecking(true);
+    setAuthError('');
+    getCurrentUser(token).then((user) => {
+      if (!active || getAuthToken() !== token) return;
       setUsername(user.username);
       setLoggedIn(true);
-      setFriends(friendState.friends);
-      setIncomingFriendRequests(friendState.incomingRequests);
-      setOutgoingFriendRequests(friendState.outgoingRequests);
-    }).catch(() => {
-      setAuthToken(null);
-      setLoggedIn(false);
-      setFriends([]);
+      setAuthChecking(false);
+      getFriends(token).then((friendState) => {
+        if (!active || getAuthToken() !== token) return;
+        setFriends(friendState.friends);
+        setIncomingFriendRequests(friendState.incomingRequests);
+        setOutgoingFriendRequests(friendState.outgoingRequests);
+        setFriendError('');
+        setAuthError('');
+      }).catch((error) => {
+        if (!active || getAuthToken() !== token) return;
+        if (error.status === 401) {
+          setAuthToken(null);
+          setLoggedIn(false);
+          setFriends([]);
+          setAuthError(error.message);
+          window.dispatchEvent(new Event('auth-changed'));
+        } else {
+          setAuthError(error.message);
+        }
+      });
+    }).catch((error) => {
+      if (!active || getAuthToken() !== token) return;
+      setAuthError(error.message);
+      if (error.status === 401) {
+        setAuthToken(null);
+        setLoggedIn(false);
+        setFriends([]);
+        window.dispatchEvent(new Event('auth-changed'));
+      }
+      setAuthChecking(false);
     });
-    return undefined;
-  }, []);
+    return () => { active = false; };
+  }, [authRetry]);
 
   const completeLogin = (result) => {
     setAuthToken(result.token);
     setUsername(result.username);
+    setAuthChecking(false);
+    setAuthError('');
     setPassword('');
     setLoggedIn(true);
     getFriends(result.token).then((friendState) => {
+      if (getAuthToken() !== result.token) return;
       setFriends(friendState.friends);
       setIncomingFriendRequests(friendState.incomingRequests);
       setOutgoingFriendRequests(friendState.outgoingRequests);
-    }).catch(() => {
+    }).catch((error) => {
+      if (getAuthToken() !== result.token) return;
       setFriends([]);
       setIncomingFriendRequests([]);
       setOutgoingFriendRequests([]);
+      setAuthError(error.message);
     });
     window.dispatchEvent(new Event('auth-changed'));
   };
@@ -119,8 +157,10 @@ export function Header({ builder = false }) {
     }
     setAuthToken(null);
     setLoggedIn(false);
+    setAuthChecking(false);
     setUsername('');
     setPassword('');
+    setAuthError('');
     setFriends([]);
     setIncomingFriendRequests([]);
     setOutgoingFriendRequests([]);
@@ -202,11 +242,16 @@ export function Header({ builder = false }) {
       if (!active) return;
       setPresenceStatus(retryAttempt ? 'reconnecting' : 'connecting');
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
-      socket.addEventListener('open', () => {
-        socket.send(JSON.stringify({ type: 'authenticate', token }));
+      const connection = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      socket = connection;
+      connection.addEventListener('open', () => {
+        if (!active) {
+          connection.close();
+          return;
+        }
+        connection.send(JSON.stringify({ type: 'authenticate', token }));
       });
-      socket.addEventListener('message', (event) => {
+      connection.addEventListener('message', (event) => {
         let message;
         try {
           message = JSON.parse(event.data);
@@ -226,10 +271,10 @@ export function Header({ builder = false }) {
         } else if (message.type === 'error') {
           reconnectEnabled = false;
           setPresenceStatus('unavailable');
-          socket.close();
+          connection.close();
         }
       });
-      socket.addEventListener('close', () => {
+      connection.addEventListener('close', () => {
         if (!active) return;
         setOnlineFriends(new Set());
         if (reconnectEnabled) {
@@ -246,7 +291,7 @@ export function Header({ builder = false }) {
     return () => {
       active = false;
       window.clearTimeout(retryTimer);
-      socket?.close();
+      if (socket?.readyState === WebSocket.OPEN) socket.close();
     };
   }, [loggedIn]);
 
@@ -260,7 +305,7 @@ export function Header({ builder = false }) {
       <div className="brand">
         <img className="brand-logo" src={poisonDartLogo} alt="Poison dart frog logo" />
         <h1>PDF DECKS</h1>
-        {loggedIn ? <div className="login-form"><strong>Welcome {username}</strong><button type="button" onClick={logout}>Log Out</button></div> : <form className="login-form" onSubmit={submitAuth}>
+        {loggedIn ? <div className="login-form">{authChecking ? <strong>Restoring session...</strong> : username ? <strong>Welcome {username}</strong> : <strong>Session check failed</strong>}{!authChecking && !username && <button type="button" onClick={() => setAuthRetry((attempt) => attempt + 1)}>Retry</button>}<button type="button" onClick={logout}>Log Out</button>{authError && <p role="alert">{authError}</p>}</div> : <form className="login-form" onSubmit={submitAuth}>
           <label htmlFor={`${builder ? 'builder' : location.pathname.slice(1) || 'index'}-username`}>Username</label>
           <input id={`${builder ? 'builder' : location.pathname.slice(1) || 'index'}-username`} name="username" type="text" placeholder="Username" autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} />
           <label htmlFor={`${builder ? 'builder' : location.pathname.slice(1) || 'index'}-password`}>Password</label>

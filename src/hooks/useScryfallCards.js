@@ -6,6 +6,11 @@ export default function useScryfallCards(names) {
   const cardNames = uniqueNames.join('|');
 
   useEffect(() => {
+    if (!uniqueNames.length) {
+      setCards({});
+      return undefined;
+    }
+
     let active = true;
     fetch('/api/cards/collection', {
       method: 'POST',
