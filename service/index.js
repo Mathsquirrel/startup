@@ -41,6 +41,7 @@ function removeConnection(socket) {
   connections?.delete(socket);
   authenticatedConnections.delete(socket);
   socket.username = null;
+  socket.sessionToken = null;
   if (connections && !connections.size) activeConnections.delete(username);
   notifyPresenceChanges();
 }
@@ -166,6 +167,7 @@ async function authenticateSocket(socket, message) {
 
   clearTimeout(socket.authenticationTimeout);
   socket.username = session.username;
+  socket.sessionToken = message.token;
   socket.joinedDeckIds = new Set();
   const usernameKey = session.username.toLowerCase();
   const connections = activeConnections.get(usernameKey) || new Set();
@@ -493,9 +495,11 @@ app.post('/api/auth/login', async (request, response) => {
 });
 
 app.post('/api/auth/logout', requireAuth, async (request, response) => {
+  const token = getToken(request);
   const sessions = await getCollection('sessions');
-  await sessions.deleteOne({ token: getToken(request) });
+  await sessions.deleteOne({ token });
   for (const socket of activeConnections.get(request.username.toLowerCase()) || []) {
+    if (socket.sessionToken !== token) continue;
     removeConnection(socket);
     socket.close(4001, 'Logged out');
   }
