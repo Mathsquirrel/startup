@@ -1,12 +1,121 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { WebSocket, WebSocketServer } from 'ws';
 import { getCollection } from './database.js';
 
 const app = express();
 const port = process.argv.length > 2 ? process.argv[2] : 4000;
+const server = createServer(app);
+const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+const activeConnections = new Map();
+const authenticatedConnections = new Set();
 
 app.use(express.json());
+
+function userIsOnline(username) {
+  return activeConnections.has(username.toLowerCase());
+}
+
+function removeConnection(socket) {
+  if (!socket.username) return;
+  const username = socket.username.toLowerCase();
+  const connections = activeConnections.get(username);
+  connections?.delete(socket);
+  authenticatedConnections.delete(socket);
+  socket.username = null;
+  if (connections && !connections.size) activeConnections.delete(username);
+  notifyPresenceChanges();
+}
+
+async function broadcastPresence() {
+  const users = await getCollection('users');
+  await Promise.all([...authenticatedConnections].map(async (socket) => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    const user = await users.findOne(
+      { usernameLower: socket.username.toLowerCase() },
+      { projection: { friends: 1 } },
+    );
+    const onlineFriends = (user?.friends || []).filter(userIsOnline);
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'presence', onlineFriends }));
+    }
+  }));
+}
+
+function notifyPresenceChanges() {
+  broadcastPresence().catch((error) => {
+    console.error('Unable to broadcast friend presence:', error);
+  });
+}
+
+webSocketServer.on('connection', (socket) => {
+  const authenticationTimeout = setTimeout(() => {
+    if (!socket.username) socket.close(1008, 'Authentication required');
+  }, 5000);
+
+  socket.once('message', async (rawMessage) => {
+    let message;
+    try {
+      message = JSON.parse(rawMessage.toString());
+    } catch {
+      socket.close(1008, 'Invalid authentication message');
+      return;
+    }
+
+    if (message?.type !== 'authenticate' || typeof message.token !== 'string' || !message.token) {
+      socket.send(JSON.stringify({ type: 'error', message: 'Authentication is required.' }));
+      socket.close(1008, 'Authentication required');
+      return;
+    }
+
+    try {
+      const sessions = await getCollection('sessions');
+      const session = await sessions.findOne({ token: message.token });
+      if (!session?.username) {
+        socket.send(JSON.stringify({ type: 'error', message: 'Your session has expired.' }));
+        socket.close(1008, 'Invalid session');
+        return;
+      }
+
+      clearTimeout(authenticationTimeout);
+      socket.username = session.username;
+      const usernameKey = session.username.toLowerCase();
+      const connections = activeConnections.get(usernameKey) || new Set();
+      connections.add(socket);
+      activeConnections.set(usernameKey, connections);
+      authenticatedConnections.add(socket);
+      socket.send(JSON.stringify({ type: 'authenticated' }));
+      notifyPresenceChanges();
+    } catch (error) {
+      console.error('Unable to authenticate WebSocket connection:', error);
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'error', message: 'Unable to authenticate.' }));
+      }
+      socket.close(1011, 'Unable to authenticate');
+    }
+  });
+
+  socket.on('error', (error) => {
+    console.error('WebSocket connection error:', error);
+  });
+
+  socket.on('close', () => {
+    clearTimeout(authenticationTimeout);
+    removeConnection(socket);
+  });
+});
+
+server.on('upgrade', (request, socket, head) => {
+  if (new URL(request.url, 'http://localhost').pathname !== '/ws') {
+    socket.destroy();
+    return;
+  }
+  webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+    webSocketServer.emit('connection', webSocket, request);
+  });
+});
 
 function validateUsername(value) {
   return typeof value === 'string' && /^[A-Za-z0-9_]{3,24}$/.test(value.trim());
@@ -176,6 +285,10 @@ app.post('/api/auth/login', async (request, response) => {
 app.post('/api/auth/logout', requireAuth, async (request, response) => {
   const sessions = await getCollection('sessions');
   await sessions.deleteOne({ token: getToken(request) });
+  for (const socket of activeConnections.get(request.username.toLowerCase()) || []) {
+    removeConnection(socket);
+    socket.close(4001, 'Logged out');
+  }
   response.status(204).end();
 });
 
@@ -268,7 +381,7 @@ app.get('/api/friends', requireAuth, async (request, response) => {
   const users = await getCollection('users');
   const user = await users.findOne({ usernameLower: request.username.toLowerCase() });
   response.json({
-    friends: (user?.friends || []).map((username) => ({ name: username, status: 'online' })),
+    friends: (user?.friends || []).map((username) => ({ name: username, status: userIsOnline(username) ? 'online' : 'offline' })),
     incomingRequests: user?.incomingFriendRequests || [],
     outgoingRequests: user?.outgoingFriendRequests || [],
   });
@@ -349,6 +462,7 @@ app.post('/api/friends/respond', requireAuth, async (request, response) => {
       ...(action === 'accept' ? { $addToSet: { friends: request.username } } : {}),
     },
   );
+  if (action === 'accept') notifyPresenceChanges();
   response.json({ action, username: requester.username });
 });
 
@@ -372,6 +486,7 @@ app.delete('/api/friends/:username', requireAuth, async (request, response) => {
     { usernameLower: friend.username.toLowerCase() },
     { $pull: { friends: request.username, incomingFriendRequests: request.username, outgoingFriendRequests: request.username } },
   );
+  notifyPresenceChanges();
   response.status(204).end();
 });
 
@@ -434,6 +549,6 @@ app.use((request, response) => {
   response.status(404).json({ error: 'Route not found.' });
 });
 
-app.listen(port, () => {
+server.listen(port, () => {
   console.log(`Listening on port ${port}`);
 });

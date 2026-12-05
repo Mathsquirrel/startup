@@ -15,6 +15,8 @@ export function Header({ builder = false }) {
   const [collapsed, setCollapsed] = useState(false);
   const [username, setUsername] = useState('');
   const [loggedIn, setLoggedIn] = useState(() => Boolean(getAuthToken()));
+  const [onlineFriends, setOnlineFriends] = useState(() => new Set());
+  const [presenceStatus, setPresenceStatus] = useState('offline');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [registerPromptOpen, setRegisterPromptOpen] = useState(false);
@@ -182,6 +184,77 @@ export function Header({ builder = false }) {
     return () => window.removeEventListener('auth-changed', updateAuth);
   }, []);
 
+  useEffect(() => {
+    const token = getAuthToken();
+    if (!loggedIn || !token) {
+      setOnlineFriends(new Set());
+      setPresenceStatus('offline');
+      return undefined;
+    }
+
+    let active = true;
+    let reconnectEnabled = true;
+    let retryAttempt = 0;
+    let retryTimer;
+    let socket;
+
+    const connect = () => {
+      if (!active) return;
+      setPresenceStatus(retryAttempt ? 'reconnecting' : 'connecting');
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      socket.addEventListener('open', () => {
+        socket.send(JSON.stringify({ type: 'authenticate', token }));
+      });
+      socket.addEventListener('message', (event) => {
+        let message;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          setPresenceStatus('unavailable');
+          return;
+        }
+        if (!message || typeof message !== 'object') {
+          setPresenceStatus('unavailable');
+          return;
+        }
+        if (message.type === 'authenticated') {
+          retryAttempt = 0;
+          setPresenceStatus('connected');
+        } else if (message.type === 'presence' && Array.isArray(message.onlineFriends)) {
+          setOnlineFriends(new Set(message.onlineFriends.map((name) => name.toLowerCase())));
+        } else if (message.type === 'error') {
+          reconnectEnabled = false;
+          setPresenceStatus('unavailable');
+          socket.close();
+        }
+      });
+      socket.addEventListener('close', () => {
+        if (!active) return;
+        setOnlineFriends(new Set());
+        if (reconnectEnabled) {
+          setPresenceStatus('reconnecting');
+          retryTimer = window.setTimeout(connect, Math.min(1000 * (2 ** retryAttempt), 15000));
+          retryAttempt += 1;
+        } else {
+          setPresenceStatus('unavailable');
+        }
+      });
+    };
+
+    connect();
+    return () => {
+      active = false;
+      window.clearTimeout(retryTimer);
+      socket?.close();
+    };
+  }, [loggedIn]);
+
+  const visibleFriends = friends.map((friend) => ({
+    ...friend,
+    status: onlineFriends.has(friend.name.toLowerCase()) ? 'online' : 'offline',
+  }));
+
   return <header className={builder ? `collapsible-sidebar${collapsed ? ' nav-collapsed' : ''}` : ''}>
     <div className="header-inner">
       <div className="brand">
@@ -197,7 +270,7 @@ export function Header({ builder = false }) {
           {authError && <p role="alert">{authError}</p>}
         </form>}
       </div>
-      <section className="friend-list" aria-labelledby="friends-title"><h2 id="friends-title">Friends</h2>{loggedIn ? <><ul>{friends.map((friend) => <li key={friend.name}><span>{friend.name}</span><button className="friend-remove-dot" type="button" aria-label={`Remove ${friend.name}`} title={`Remove ${friend.name}`} onClick={() => { setFriendError(''); setSelectedFriend(friend); }}><span className={`status-dot ${friend.status}`} aria-label={friend.status} /><span className="friend-remove-x" aria-hidden="true">×</span></button></li>)}</ul><button className="add-friend-button" type="button" onClick={() => { setFriendError(''); incomingFriendRequests.length ? setFriendRequestOpen(true) : setAddFriendOpen(true); }}>{incomingFriendRequests.length ? 'Incoming Request' : 'Add a Friend'}</button></> : <><ul /><p className="friend-login-note">No Friends Have Been Added Yet</p></>}</section>
+      <section className="friend-list" aria-labelledby="friends-title"><h2 id="friends-title">Friends{loggedIn && <span className={`presence-connection ${presenceStatus}`} aria-live="polite">{presenceStatus === 'connected' ? 'Live' : presenceStatus === 'offline' ? 'Offline' : presenceStatus === 'unavailable' ? 'Unavailable' : 'Connecting...'}</span>}</h2>{loggedIn ? <><ul>{visibleFriends.map((friend) => <li key={friend.name}><span>{friend.name}<small className="friend-presence-label">{friend.status}</small></span><button className="friend-remove-dot" type="button" aria-label={`Remove ${friend.name} (${friend.status})`} title={`Remove ${friend.name}`} onClick={() => { setFriendError(''); setSelectedFriend(friend); }}><span className={`status-dot ${friend.status}`} aria-label={friend.status} /><span className="friend-remove-x" aria-hidden="true">×</span></button></li>)}</ul><button className="add-friend-button" type="button" onClick={() => { setFriendError(''); incomingFriendRequests.length ? setFriendRequestOpen(true) : setAddFriendOpen(true); }}>{incomingFriendRequests.length ? 'Incoming Request' : 'Add a Friend'}</button></> : <><ul /><p className="friend-login-note">No Friends Have Been Added Yet</p></>}</section>
       <nav className="btn-group" aria-label="Primary navigation">
         <NavLink className="btn btn-primary" to="/">Home</NavLink>
         <NavLink className="btn btn-primary" to="/public-decks">Public Decks</NavLink>

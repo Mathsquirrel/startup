@@ -131,8 +131,8 @@ For this deliverable I did the following. I checked the box `[x]` and added a de
 For this deliverable I did the following. I checked the box `[x]` and added a description for things I completed.
 
 - [ ] I completed the prerequisites for this deliverable (Simon deployed, GitHub link, Git commits)
-- [ ] **Backend listens for WebSocket connection** - I did not complete this part of the deliverable.
-- [ ] **Frontend makes WebSocket connection** - I did not complete this part of the deliverable.
-- [ ] **Data sent over WebSocket connection** - I did not complete this part of the deliverable.
-- [ ] **WebSocket data displayed** - I did not complete this part of the deliverable.
-- [ ] **Application is fully functional** - I did not complete this part of the deliverable.
+- [x] **Backend listens for WebSocket connection** - The service accepts authenticated WebSocket connections at `/ws`.
+- [x] **Frontend makes WebSocket connection** - Logged-in clients connect through the Vite proxy and reconnect when the connection drops.
+- [x] **Data sent over WebSocket connection** - The service sends each user the live online status of only their friends.
+- [x] **WebSocket data displayed** - The friends list shows each friend's current online/offline state and the live connection state.
+- [x] **Application is fully functional** - Presence updates when friends connect, disconnect, log out, or become friends.

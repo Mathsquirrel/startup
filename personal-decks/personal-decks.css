@@ -218,10 +218,26 @@ nav.btn-group .btn:hover {
 }
 
 .friend-list h2 {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
 	margin: 0 0 10px;
 	color: var(--teal-dark);
 	font-family: 'Fraunces', Georgia, serif;
 	font-size: 1.15rem;
+}
+
+.presence-connection {
+	font-family: Arial, sans-serif;
+	font-size: 0.65rem;
+	font-weight: 600;
+}
+
+.friend-presence-label {
+	margin-left: 6px;
+	font-size: 0.67rem;
+	text-transform: capitalize;
+	opacity: 0.78;
 }
 
 .friend-list ul {
