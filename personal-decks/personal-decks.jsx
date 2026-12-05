@@ -81,7 +81,45 @@ function CollaboratorsDialog({ deck, onClose, onUpdated }) {
   };
 
   const availableFriends = friends.filter((friend) => !collaborators.some((collaborator) => collaborator.username.toLowerCase() === friend.name.toLowerCase()));
-  return <div className="login-prompt-overlay" role="dialog" aria-modal="true" aria-labelledby="collaborators-title"><section className="login-prompt registration-prompt"><button className="modal-close registration-close" type="button" aria-label="Close editor settings" onClick={onClose}>×</button><h2 id="collaborators-title">Manage editors</h2><p>Editors can make and save changes to this deck.</p>{loading ? <p role="status">Loading friends...</p> : <><ul>{collaborators.map((collaborator) => <li key={collaborator.username}>{collaborator.username} <button type="button" disabled={saving} onClick={() => removeCollaborator(collaborator.username)}>Remove</button></li>)}</ul>{availableFriends.length ? <form onSubmit={addCollaborator}><label htmlFor="deck-collaborator">Add a friend</label><select id="deck-collaborator" value={friendName} onChange={(event) => setFriendName(event.target.value)} required><option value="">Choose a friend</option>{availableFriends.map((friend) => <option key={friend.name} value={friend.name}>{friend.name}</option>)}</select><button type="submit" disabled={saving || !friendName}>{saving ? 'Saving...' : 'Add editor'}</button></form> : <p>All your friends already have access, or you have no friends to add.</p>}</>}{error && <p role="alert">{error}</p>}</section></div>;
+  return (
+    <div className="login-prompt-overlay collaborators-overlay" role="dialog" aria-modal="true" aria-labelledby="collaborators-title">
+      <section className="login-prompt registration-prompt collaborators-dialog">
+        <button className="modal-close registration-close" type="button" aria-label="Close editor settings" onClick={onClose}>×</button>
+        <h2 id="collaborators-title">Manage editors</h2>
+        <p className="collaborators-intro">Editors can make and save changes to this deck.</p>
+        {loading ? <p role="status">Loading friends...</p> : <>
+          <section className="collaborator-section" aria-labelledby="current-editors-title">
+            <h3 id="current-editors-title">Editors with access</h3>
+            {collaborators.length
+              ? <ul className="collaborator-list">{collaborators.map((collaborator) => (
+                <li key={collaborator.username}>
+                  <span>{collaborator.username}</span>
+                  <button className="collaborator-remove" type="button" disabled={saving} onClick={() => removeCollaborator(collaborator.username)}>Remove</button>
+                </li>
+              ))}</ul>
+              : <p className="collaborator-empty">No editors have access yet.</p>}
+          </section>
+          {availableFriends.length
+            ? <section className="collaborator-section" aria-labelledby="add-editor-title">
+              <h3 id="add-editor-title">Add a friend</h3>
+              <p className="collaborator-help">Choose a friend to give edit access.</p>
+              <form className="collaborator-form" onSubmit={addCollaborator}>
+                <label htmlFor="deck-collaborator">Friend</label>
+                <div className="collaborator-form-row">
+                  <select id="deck-collaborator" value={friendName} onChange={(event) => setFriendName(event.target.value)} required>
+                    <option value="">Choose a friend</option>
+                    {availableFriends.map((friend) => <option key={friend.name} value={friend.name}>{friend.name}</option>)}
+                  </select>
+                  <button type="submit" disabled={saving || !friendName}>{saving ? 'Saving...' : 'Add editor'}</button>
+                </div>
+              </form>
+            </section>
+            : <p className="collaborator-empty">All your friends already have access, or you have no friends to add.</p>}
+        </>}
+        {error && <p className="collaborator-error" role="alert">{error}</p>}
+      </section>
+    </div>
+  );
 }
 
 export default function PersonalDecksPage() {
