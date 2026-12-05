@@ -542,6 +542,34 @@ main > section:first-child a:hover {
 	font-size: 0.9rem;
 }
 
+.upcoming-section {
+	margin-top: clamp(48px, 7vw, 88px);
+}
+
+.upcoming-section .section-heading {
+	margin-bottom: 20px;
+}
+
+.upcoming-feature {
+	max-width: 760px;
+	padding: 26px;
+	border: 1px solid var(--line);
+	border-left: 5px solid var(--mint);
+	background: var(--paper);
+}
+
+.upcoming-feature h4 {
+	margin: 8px 0 10px;
+	color: var(--burgundy);
+	font-family: 'Fraunces', Georgia, serif;
+	font-size: 1.35rem;
+}
+
+.upcoming-feature p {
+	margin: 0;
+	color: var(--muted);
+}
+
 footer {
 	padding: 26px clamp(28px, 7vw, 100px);
 	background: var(--burgundy);
