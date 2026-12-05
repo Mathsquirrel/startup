@@ -81,6 +81,29 @@ export async function deleteDeckFromService(deckId, token) {
   }
 }
 
+export async function getDeckCollaborators(deckId, token) {
+  const response = await fetch(`/api/decks/${encodeURIComponent(deckId)}/collaborators`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result?.error || 'Unable to load deck collaborators.');
+  return result.collaborators;
+}
+
+export async function addDeckCollaborator(deckId, username, token) {
+  return authRequest(`/decks/${encodeURIComponent(deckId)}/collaborators`, { username }, token);
+}
+
+export async function removeDeckCollaborator(deckId, username, token) {
+  const response = await fetch(`/api/decks/${encodeURIComponent(deckId)}/collaborators/${encodeURIComponent(username)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const result = response.status === 204 ? null : await response.json();
+  if (!response.ok) throw new Error(result?.error || 'Unable to remove deck collaborator.');
+  return result?.collaborators || [];
+}
+
 export async function publishDeckToService(deck, token) {
   return authRequest('/public-decks', deck, token);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import './builder.css';
 import { Layout } from '../src/components/SiteLayout.jsx';
@@ -15,10 +15,17 @@ export default function BuilderPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
-  const { getDeck, saveDeck, loading: decksLoading, error: decksError, reloadDecks } = useDecks();
+  const { getDeck, saveDeck, syncDeck, loading: decksLoading, error: decksError, reloadDecks } = useDecks();
   const deckId = params.get('deckId');
   const existingDeck = deckId ? getDeck(deckId) : null;
   const [deck, setDeck] = useState(() => existingDeck || location.state?.deck || { id: `deck-${Date.now()}`, name: 'Untitled deck', cards: [] });
+  const [collaborationStatus, setCollaborationStatus] = useState('idle');
+  const [remoteDeck, setRemoteDeck] = useState(null);
+  const [savingSharedDeck, setSavingSharedDeck] = useState(false);
+  const socketRef = useRef(null);
+  const revisionRef = useRef(existingDeck?.revision || 0);
+  const dirtyRef = useRef(false);
+  const pendingOperationRef = useRef(null);
   const [search, setSearch] = useState('');
   const [mana, setMana] = useState('none');
   const [color, setColor] = useState('all');
@@ -56,10 +63,111 @@ export default function BuilderPage() {
   useEffect(() => {
     if (existingDeck) {
       setDeck(existingDeck);
+      revisionRef.current = existingDeck.revision || 0;
     } else if (!deckId) {
       setDeck(location.state?.deck || { id: `deck-${Date.now()}`, name: 'Untitled deck', cards: [] });
     }
   }, [existingDeck, deckId, location.state?.deck]);
+
+  useEffect(() => {
+    const token = getAuthToken();
+    if (!deckId || !token) {
+      setCollaborationStatus(deckId ? 'unauthenticated' : 'idle');
+      return undefined;
+    }
+
+    let active = true;
+    let reconnectEnabled = true;
+    let retryAttempt = 0;
+    let retryTimer;
+
+    const connect = () => {
+      if (!active) return;
+      setCollaborationStatus(retryAttempt ? 'reconnecting' : 'connecting');
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      socketRef.current = socket;
+      socket.addEventListener('open', () => {
+        if (!active) {
+          socket.close();
+          return;
+        }
+        socket.send(JSON.stringify({ type: 'authenticate', token }));
+      });
+      socket.addEventListener('message', (event) => {
+        if (!active) return;
+        let message;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          setCollaborationStatus('unavailable');
+          return;
+        }
+        if (message.type === 'authenticated') {
+          socket.send(JSON.stringify({ type: 'deck:join', deckId }));
+        } else if (message.type === 'deck:snapshot' || message.type === 'deck:updated') {
+          const sharedDeck = message.deck;
+          revisionRef.current = sharedDeck.revision;
+          syncDeck(sharedDeck);
+          setCollaborationStatus('connected');
+          if (message.operationId && message.operationId === pendingOperationRef.current) {
+            pendingOperationRef.current = null;
+            dirtyRef.current = false;
+            setSavingSharedDeck(false);
+            setDeck(sharedDeck);
+            setRemoteDeck(null);
+            setNotice('Saved and shared with collaborators.');
+          } else if (dirtyRef.current) {
+            setRemoteDeck(sharedDeck);
+            setNotice('A collaborator saved a newer version. Your local edits are still unsaved.');
+          } else {
+            setDeck(sharedDeck);
+            setRemoteDeck(null);
+            if (message.type === 'deck:updated') setNotice(`${message.actor} updated this deck.`);
+          }
+          if (message.type === 'deck:snapshot' && pendingOperationRef.current) {
+            pendingOperationRef.current = null;
+            setSavingSharedDeck(false);
+          }
+        } else if (message.type === 'deck:conflict') {
+          revisionRef.current = message.deck.revision;
+          syncDeck(message.deck);
+          setRemoteDeck(message.deck);
+          pendingOperationRef.current = null;
+          setSavingSharedDeck(false);
+          setNotice('Another editor saved first. Your draft is still here; load their version or save your draft again.');
+        } else if (message.type === 'deck:error') {
+          pendingOperationRef.current = null;
+          setSavingSharedDeck(false);
+          setNotice(message.message);
+          if (message.message.includes('access to this deck')) setCollaborationStatus('revoked');
+        } else if (message.type === 'error') {
+          reconnectEnabled = false;
+          setCollaborationStatus('unavailable');
+          socket.close();
+        }
+      });
+      socket.addEventListener('close', () => {
+        if (socketRef.current === socket) socketRef.current = null;
+        if (!active) return;
+        if (reconnectEnabled) {
+          setCollaborationStatus('reconnecting');
+          retryTimer = window.setTimeout(connect, Math.min(1000 * (2 ** retryAttempt), 15000));
+          retryAttempt += 1;
+        } else {
+          setCollaborationStatus('unavailable');
+        }
+      });
+    };
+
+    connect();
+    return () => {
+      active = false;
+      window.clearTimeout(retryTimer);
+      if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.close();
+      socketRef.current = null;
+    };
+  }, [deckId, syncDeck]);
 
   useEffect(() => {
     const closeMenu = (event) => {
@@ -75,6 +183,7 @@ export default function BuilderPage() {
     .sort((first, second) => mana === 'high' ? (second.mana || 0) - (first.mana || 0) : mana === 'low' ? (first.mana || 0) - (second.mana || 0) : 0), [cardsForDisplay, cards, color, type, mana]);
 
   const updateCount = (name, change, metadata = {}) => setDeck((current) => {
+    dirtyRef.current = true;
     const cards = current.cards.map((card) => card.name === name ? { ...card, ...metadata, count: card.count + change } : card).filter((card) => card.count > 0);
     if (change > 0 && !current.cards.some((card) => card.name === name)) cards.push({ name, ...metadata, count: 1 });
     if (change < 0 && !cards.some((card) => card.name === name)) setSelectedCard(null);
@@ -131,6 +240,24 @@ export default function BuilderPage() {
         }),
       };
       await validateDeck(savedDeck, token);
+      if (deckId) {
+        const socket = socketRef.current;
+        if (!socket || socket.readyState !== WebSocket.OPEN || collaborationStatus !== 'connected') {
+          throw new Error('The shared deck connection is unavailable. Reconnect before saving.');
+        }
+        const operationId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        pendingOperationRef.current = operationId;
+        setSavingSharedDeck(true);
+        socket.send(JSON.stringify({
+          type: 'deck:save',
+          deckId,
+          baseRevision: revisionRef.current,
+          operationId,
+          deck: savedDeck,
+        }));
+        setNotice('Saving changes for collaborators...');
+        return;
+      }
       await saveDeck(savedDeck);
       navigate('/personal-decks');
     } catch (error) {
@@ -181,6 +308,8 @@ export default function BuilderPage() {
           : needsLoginForDeck ? <div role="alert"><p>Please log in to load this saved deck.</p><button type="button" onClick={() => window.dispatchEvent(new Event('open-login-prompt'))}>Log in</button></div>
             : missingDeck ? <div role="alert"><p>That saved deck could not be found.</p><button type="button" onClick={() => navigate('/personal-decks')}>Back to my decks</button></div>
               : <>
+      {deckId && <p className="status" role="status">{collaborationStatus === 'connected' ? 'Live editing connected' : collaborationStatus === 'revoked' ? 'Editing access revoked' : `Live editing ${collaborationStatus}...`}</p>}
+      {remoteDeck && <div className="status" role="alert"><p>A newer saved version is available (revision {remoteDeck.revision}). Your local draft has not been overwritten.</p><button type="button" onClick={() => { setDeck(remoteDeck); revisionRef.current = remoteDeck.revision; dirtyRef.current = false; setRemoteDeck(null); setNotice('Loaded the latest shared version.'); }}>Load latest version</button><button type="button" onClick={() => setRemoteDeck(null)}>Keep my draft</button></div>}
       <form className="builder-toolbar" role="search" onSubmit={(event) => event.preventDefault()}>
         <label htmlFor="card-search">Search cards</label>
         <div className="card-search-field">
@@ -199,10 +328,10 @@ export default function BuilderPage() {
       </form>
       <section className="builder-workspace" aria-labelledby="deck-editor-title">
         <form className="deck-editor-heading" onSubmit={save}>
-          <div><label htmlFor="deck-name">Deck name</label><input id="deck-name" value={deck.name} onChange={(event) => setDeck((current) => ({ ...current, name: event.target.value }))} /></div>
+          <div><label htmlFor="deck-name">Deck name</label><input id="deck-name" value={deck.name} onChange={(event) => { dirtyRef.current = true; setDeck((current) => ({ ...current, name: event.target.value })); }} /></div>
           <p className="deck-total">{stats.total} cards</p>
-          <button type="submit">Save Deck</button>
-          <button type="button" onClick={() => setDeck((current) => ({ ...current, cards: [] }))}>Clear cards</button>
+          <button type="submit" disabled={savingSharedDeck}>{savingSharedDeck ? 'Saving...' : 'Save Deck'}</button>
+          <button type="button" disabled={savingSharedDeck} onClick={() => { dirtyRef.current = true; setDeck((current) => ({ ...current, cards: [] })); }}>Clear cards</button>
         </form>
         {notice && <p className="status" role="alert">{notice}</p>}
         <h3 id="deck-editor-title">Choose cards for {deck.name}</h3>

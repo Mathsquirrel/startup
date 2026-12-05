@@ -9,9 +9,10 @@ import { getCollection } from './database.js';
 const app = express();
 const port = process.argv.length > 2 ? process.argv[2] : 4000;
 const server = createServer(app);
-const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 const activeConnections = new Map();
 const authenticatedConnections = new Set();
+const deckRooms = new Map();
 const publicDirectory = resolve('public');
 
 app.use(express.json());
@@ -23,6 +24,7 @@ function userIsOnline(username) {
 function removeConnection(socket) {
   if (!socket.username) return;
   const username = socket.username.toLowerCase();
+  for (const deckId of socket.joinedDeckIds || []) leaveDeck(socket, deckId);
   const connections = activeConnections.get(username);
   connections?.delete(socket);
   authenticatedConnections.delete(socket);
@@ -52,51 +54,229 @@ function notifyPresenceChanges() {
   });
 }
 
+function sendSocketMessage(socket, message) {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+
+function leaveDeck(socket, deckId) {
+  const room = deckRooms.get(deckId);
+  room?.delete(socket);
+  socket.joinedDeckIds?.delete(deckId);
+  if (room && !room.size) deckRooms.delete(deckId);
+}
+
+function deckRoomMessage(deckId, deck, message) {
+  for (const socket of deckRooms.get(deckId) || []) {
+    sendSocketMessage(socket, { ...message, deck: deckView(deck, socket.username) });
+  }
+}
+
+function closeDeckRoom(deckId, message) {
+  for (const socket of deckRooms.get(deckId) || []) {
+    leaveDeck(socket, deckId);
+    sendSocketMessage(socket, { type: 'deck:error', deckId, message });
+  }
+}
+
+function notifyUser(username, message) {
+  for (const socket of activeConnections.get(username.toLowerCase()) || []) {
+    sendSocketMessage(socket, message);
+  }
+}
+
+function revokeDeckRoomAccess(deckId, username) {
+  const usernameLower = username.toLowerCase();
+  for (const socket of deckRooms.get(deckId) || []) {
+    if (socket.username.toLowerCase() !== usernameLower) continue;
+    leaveDeck(socket, deckId);
+    sendSocketMessage(socket, {
+      type: 'deck:error',
+      deckId,
+      message: 'Your access to this deck was removed.',
+    });
+  }
+}
+
+function deckView(deck, username) {
+  return {
+    id: deck.id,
+    name: deck.name,
+    cards: deck.cards,
+    owner: deck.username,
+    permission: deck.usernameLower === username.toLowerCase() ? 'owner' : 'edit',
+    collaborators: (deck.collaborators || []).map(({ username: collaborator, permission }) => ({
+      username: collaborator,
+      permission: permission || 'edit',
+    })),
+    revision: Number.isInteger(deck.revision) ? deck.revision : 0,
+  };
+}
+
+function accessibleDeckQuery(deckId, username) {
+  const usernameLower = username.toLowerCase();
+  return {
+    id: deckId,
+    $or: [
+      { usernameLower },
+      { 'collaborators.usernameLower': usernameLower },
+    ],
+  };
+}
+
+function deckRevisionFilter(deck) {
+  return Number.isInteger(deck.revision) ? { revision: deck.revision } : { revision: { $exists: false } };
+}
+
+async function authenticateSocket(socket, message) {
+  if (message?.type !== 'authenticate' || typeof message.token !== 'string' || !message.token) {
+    sendSocketMessage(socket, { type: 'error', message: 'Authentication is required.' });
+    socket.close(1008, 'Authentication required');
+    return;
+  }
+
+  const sessions = await getCollection('sessions');
+  const session = await sessions.findOne({ token: message.token });
+  if (!session?.username) {
+    sendSocketMessage(socket, { type: 'error', message: 'Your session has expired.' });
+    socket.close(1008, 'Invalid session');
+    return;
+  }
+
+  clearTimeout(socket.authenticationTimeout);
+  socket.username = session.username;
+  socket.joinedDeckIds = new Set();
+  const usernameKey = session.username.toLowerCase();
+  const connections = activeConnections.get(usernameKey) || new Set();
+  connections.add(socket);
+  activeConnections.set(usernameKey, connections);
+  authenticatedConnections.add(socket);
+  sendSocketMessage(socket, { type: 'authenticated' });
+  notifyPresenceChanges();
+}
+
+async function handleDeckSocketMessage(socket, message) {
+  const deckId = typeof message.deckId === 'string' ? message.deckId.trim() : '';
+  if (message.type === 'deck:leave') {
+    leaveDeck(socket, deckId);
+    return;
+  }
+  if (message.type === 'deck:join') {
+    if (!deckId || deckId.length > 128) {
+      sendSocketMessage(socket, { type: 'deck:error', message: 'A valid deck ID is required.' });
+      return;
+    }
+    const decks = await getCollection('decks');
+    const deck = await decks.findOne(accessibleDeckQuery(deckId, socket.username));
+    if (!deck) {
+      sendSocketMessage(socket, { type: 'deck:error', deckId, message: 'You do not have access to this deck.' });
+      return;
+    }
+    const room = deckRooms.get(deckId) || new Set();
+    room.add(socket);
+    deckRooms.set(deckId, room);
+    socket.joinedDeckIds.add(deckId);
+    sendSocketMessage(socket, { type: 'deck:snapshot', deck: deckView(deck, socket.username) });
+    return;
+  }
+  if (message.type !== 'deck:save') {
+    sendSocketMessage(socket, { type: 'deck:error', deckId, message: 'Unknown deck action.' });
+    return;
+  }
+  if (!deckId || !socket.joinedDeckIds.has(deckId)) {
+    sendSocketMessage(socket, { type: 'deck:error', deckId, message: 'Join this deck before editing it.' });
+    return;
+  }
+  if (typeof message.operationId !== 'string' || message.operationId.length > 100 || !Number.isInteger(message.baseRevision)) {
+    sendSocketMessage(socket, { type: 'deck:error', deckId, message: 'The deck update is invalid.' });
+    return;
+  }
+  const validationError = validateDeck(message.deck);
+  if (validationError) {
+    sendSocketMessage(socket, { type: 'deck:error', deckId, message: validationError });
+    return;
+  }
+
+  const decks = await getCollection('decks');
+  const currentDeck = await decks.findOne(accessibleDeckQuery(deckId, socket.username));
+  if (!currentDeck) {
+    leaveDeck(socket, deckId);
+    sendSocketMessage(socket, { type: 'deck:error', deckId, message: 'Your access to this deck was removed.' });
+    return;
+  }
+  const currentRevision = Number.isInteger(currentDeck.revision) ? currentDeck.revision : 0;
+  if (message.baseRevision !== currentRevision) {
+    sendSocketMessage(socket, {
+      type: 'deck:conflict',
+      deck: deckView(currentDeck, socket.username),
+    });
+    return;
+  }
+
+  const updatedDeck = {
+    name: message.deck.name.trim(),
+    cards: message.deck.cards.map((card) => ({
+      name: card.name.trim(),
+      count: card.count,
+      ...(typeof card.type === 'string' ? { type: card.type } : {}),
+      ...(typeof card.mana === 'number' ? { mana: card.mana } : {}),
+      ...(typeof card.color === 'string' ? { color: card.color } : {}),
+    })),
+  };
+  const result = await decks.updateOne(
+    {
+      id: deckId,
+      usernameLower: currentDeck.usernameLower,
+      ...deckRevisionFilter(currentDeck),
+    },
+    { $set: { ...updatedDeck, updatedAt: new Date(), revision: currentRevision + 1 } },
+  );
+  if (!result.matchedCount) {
+    const latestDeck = await decks.findOne(accessibleDeckQuery(deckId, socket.username));
+    if (latestDeck) {
+      sendSocketMessage(socket, { type: 'deck:conflict', deck: deckView(latestDeck, socket.username) });
+    } else {
+      leaveDeck(socket, deckId);
+      sendSocketMessage(socket, { type: 'deck:error', deckId, message: 'Your access to this deck was removed.' });
+    }
+    return;
+  }
+
+  const savedDeck = { ...currentDeck, ...updatedDeck, revision: currentRevision + 1 };
+  deckRoomMessage(deckId, savedDeck, {
+    type: 'deck:updated',
+    actor: socket.username,
+    operationId: message.operationId,
+  });
+}
+
 webSocketServer.on('connection', (socket) => {
-  const authenticationTimeout = setTimeout(() => {
+  socket.authenticationTimeout = setTimeout(() => {
     if (!socket.username) socket.close(1008, 'Authentication required');
   }, 5000);
 
-  socket.once('message', async (rawMessage) => {
+  socket.on('message', (rawMessage) => {
     let message;
     try {
       message = JSON.parse(rawMessage.toString());
     } catch {
-      socket.close(1008, 'Invalid authentication message');
+      socket.close(1008, 'Invalid message');
       return;
     }
-
-    if (message?.type !== 'authenticate' || typeof message.token !== 'string' || !message.token) {
-      socket.send(JSON.stringify({ type: 'error', message: 'Authentication is required.' }));
-      socket.close(1008, 'Authentication required');
+    if (!message || typeof message !== 'object' || Array.isArray(message)) {
+      socket.close(1008, 'Invalid message');
       return;
     }
-
-    try {
-      const sessions = await getCollection('sessions');
-      const session = await sessions.findOne({ token: message.token });
-      if (!session?.username) {
-        socket.send(JSON.stringify({ type: 'error', message: 'Your session has expired.' }));
-        socket.close(1008, 'Invalid session');
-        return;
-      }
-
-      clearTimeout(authenticationTimeout);
-      socket.username = session.username;
-      const usernameKey = session.username.toLowerCase();
-      const connections = activeConnections.get(usernameKey) || new Set();
-      connections.add(socket);
-      activeConnections.set(usernameKey, connections);
-      authenticatedConnections.add(socket);
-      socket.send(JSON.stringify({ type: 'authenticated' }));
-      notifyPresenceChanges();
-    } catch (error) {
-      console.error('Unable to authenticate WebSocket connection:', error);
-      if (socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: 'error', message: 'Unable to authenticate.' }));
-      }
-      socket.close(1011, 'Unable to authenticate');
-    }
+    const handleMessage = socket.username
+      ? handleDeckSocketMessage(socket, message)
+      : authenticateSocket(socket, message);
+    handleMessage.catch((error) => {
+      console.error('Unable to process WebSocket message:', error);
+      sendSocketMessage(socket, {
+        type: socket.username ? 'deck:error' : 'error',
+        deckId: message.deckId,
+        message: 'Unable to process the request.',
+      });
+    });
   });
 
   socket.on('error', (error) => {
@@ -104,7 +284,7 @@ webSocketServer.on('connection', (socket) => {
   });
 
   socket.on('close', () => {
-    clearTimeout(authenticationTimeout);
+    clearTimeout(socket.authenticationTimeout);
     removeConnection(socket);
   });
 });
@@ -301,12 +481,17 @@ app.get('/api/me', requireAuth, (request, response) => {
 app.get('/api/decks', requireAuth, async (request, response) => {
   const deckCollection = await getCollection('decks');
   const savedDecks = await deckCollection
-    .find({ usernameLower: request.username.toLowerCase() })
+    .find({
+      $or: [
+        { usernameLower: request.username.toLowerCase() },
+        { 'collaborators.usernameLower': request.username.toLowerCase() },
+      ],
+    })
     .sort({ updatedAt: -1 })
     .toArray();
   response.json({
     username: request.username,
-    decks: savedDecks.map(({ id, name, cards }) => ({ id, name, cards })),
+    decks: savedDecks.map((deck) => deckView(deck, request.username)),
   });
 });
 
@@ -328,6 +513,12 @@ app.post('/api/decks', requireAuth, async (request, response) => {
     })),
   };
   const deckCollection = await getCollection('decks');
+  const existingDeck = await deckCollection.findOne({ id: deck.id });
+  if (existingDeck && existingDeck.usernameLower !== request.username.toLowerCase()) {
+    response.status(403).json({ error: 'Only the deck owner can save this deck through this endpoint.' });
+    return;
+  }
+  const revision = existingDeck && Number.isInteger(existingDeck.revision) ? existingDeck.revision + 1 : existingDeck ? 1 : 0;
   await deckCollection.updateOne(
     { usernameLower: request.username.toLowerCase(), id: deck.id },
     {
@@ -337,24 +528,135 @@ app.post('/api/decks', requireAuth, async (request, response) => {
         id: deck.id,
         name: deck.name,
         cards: deck.cards,
+        revision,
         updatedAt: new Date(),
       },
-      $setOnInsert: { createdAt: new Date() },
+      $setOnInsert: { createdAt: new Date(), collaborators: [] },
     },
     { upsert: true },
   );
-  response.status(201).json(deck);
+  response.status(201).json(deckView({
+    ...existingDeck,
+    ...deck,
+    username: request.username,
+    usernameLower: request.username.toLowerCase(),
+    revision,
+  }, request.username));
+});
+
+app.get('/api/decks/:id/collaborators', requireAuth, async (request, response) => {
+  const decks = await getCollection('decks');
+  const deck = await decks.findOne({
+    id: request.params.id,
+    usernameLower: request.username.toLowerCase(),
+  });
+  if (!deck) {
+    response.status(404).json({ error: 'Deck not found or you are not the owner.' });
+    return;
+  }
+  response.json({ collaborators: (deck.collaborators || []).map(({ username, permission }) => ({ username, permission: permission || 'edit' })) });
+});
+
+app.post('/api/decks/:id/collaborators', requireAuth, async (request, response) => {
+  const friendName = typeof request.body.username === 'string' ? request.body.username.trim() : '';
+  if (!validateUsername(friendName)) {
+    response.status(400).json({ error: 'A valid friend username is required.' });
+    return;
+  }
+  if (friendName.toLowerCase() === request.username.toLowerCase()) {
+    response.status(400).json({ error: 'You already own this deck.' });
+    return;
+  }
+
+  const decks = await getCollection('decks');
+  const deck = await decks.findOne({
+    id: request.params.id,
+    usernameLower: request.username.toLowerCase(),
+  });
+  if (!deck) {
+    response.status(404).json({ error: 'Deck not found or you are not the owner.' });
+    return;
+  }
+  const users = await getCollection('users');
+  const owner = await users.findOne({ usernameLower: request.username.toLowerCase() });
+  const friend = await users.findOne({ usernameLower: friendName.toLowerCase() });
+  if (!friend || !(owner?.friends || []).some((username) => username.toLowerCase() === friend.usernameLower)) {
+    response.status(403).json({ error: 'You can only share decks with an existing friend.' });
+    return;
+  }
+
+  await decks.updateOne(
+    { id: deck.id, usernameLower: request.username.toLowerCase() },
+    {
+      $addToSet: {
+        collaborators: {
+          username: friend.username,
+          usernameLower: friend.usernameLower,
+          permission: 'edit',
+        },
+      },
+      $set: { updatedAt: new Date() },
+      $inc: { revision: 1 },
+    },
+  );
+  const updatedDeck = await decks.findOne({ id: deck.id, usernameLower: request.username.toLowerCase() });
+  deckRoomMessage(deck.id, updatedDeck, { type: 'deck:updated', actor: request.username });
+  notifyUser(friend.usernameLower, { type: 'decks:refresh' });
+  response.status(200).json({ collaborators: (updatedDeck.collaborators || []).map(({ username, permission }) => ({ username, permission: permission || 'edit' })) });
+});
+
+app.delete('/api/decks/:id/collaborators/:username', requireAuth, async (request, response) => {
+  const collaboratorName = request.params.username;
+  if (!validateUsername(collaboratorName)) {
+    response.status(400).json({ error: 'A valid collaborator username is required.' });
+    return;
+  }
+  const decks = await getCollection('decks');
+  const deck = await decks.findOne({
+    id: request.params.id,
+    usernameLower: request.username.toLowerCase(),
+  });
+  if (!deck) {
+    response.status(404).json({ error: 'Deck not found or you are not the owner.' });
+    return;
+  }
+  await decks.updateOne(
+    { id: deck.id, usernameLower: request.username.toLowerCase() },
+    {
+      $pull: { collaborators: { usernameLower: collaboratorName.toLowerCase() } },
+      $set: { updatedAt: new Date() },
+      $inc: { revision: 1 },
+    },
+  );
+  const updatedDeck = await decks.findOne({ id: deck.id, usernameLower: request.username.toLowerCase() });
+  revokeDeckRoomAccess(deck.id, collaboratorName);
+  deckRoomMessage(deck.id, updatedDeck, { type: 'deck:updated', actor: request.username });
+  notifyUser(collaboratorName, { type: 'decks:refresh' });
+  response.json({ collaborators: (updatedDeck.collaborators || []).map(({ username, permission }) => ({ username, permission: permission || 'edit' })) });
 });
 
 app.delete('/api/decks/:id', requireAuth, async (request, response) => {
   const deckCollection = await getCollection('decks');
+  const usernameLower = request.username.toLowerCase();
+  const deck = await deckCollection.findOne({
+    usernameLower,
+    id: request.params.id,
+  });
+  if (!deck) {
+    response.status(404).json({ error: 'Deck not found.' });
+    return;
+  }
   const result = await deckCollection.deleteOne({
-    usernameLower: request.username.toLowerCase(),
+    usernameLower,
     id: request.params.id,
   });
   if (!result.deletedCount) {
     response.status(404).json({ error: 'Deck not found.' });
     return;
+  }
+  closeDeckRoom(deck.id, 'This deck was deleted.');
+  for (const collaborator of deck.collaborators || []) {
+    notifyUser(collaborator.usernameLower, { type: 'decks:refresh' });
   }
   response.status(204).end();
 });

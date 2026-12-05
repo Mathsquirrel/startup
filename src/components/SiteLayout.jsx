@@ -268,6 +268,8 @@ export function Header({ builder = false }) {
           setPresenceStatus('connected');
         } else if (message.type === 'presence' && Array.isArray(message.onlineFriends)) {
           setOnlineFriends(new Set(message.onlineFriends.map((name) => name.toLowerCase())));
+        } else if (message.type === 'decks:refresh') {
+          window.dispatchEvent(new Event('auth-changed'));
         } else if (message.type === 'error') {
           reconnectEnabled = false;
           setPresenceStatus('unavailable');

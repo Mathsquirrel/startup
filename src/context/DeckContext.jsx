@@ -48,6 +48,9 @@ export function DeckProvider({ children }) {
       if (requestId === loadRequest.current) setLoading(false);
     }
   }, []);
+  const syncDeck = useCallback((updatedDeck) => {
+    setDecks((current) => current.map((deck) => deck.id === updatedDeck.id ? updatedDeck : deck));
+  }, []);
 
   useEffect(() => {
     const reloadOnAuthChange = () => { void loadDecks(); };
@@ -64,6 +67,7 @@ export function DeckProvider({ children }) {
     loading,
     error,
     reloadDecks: loadDecks,
+    syncDeck,
     getDeck: (id) => decks.find((deck) => deck.id === id),
     saveDeck: async (deck) => {
       const token = getAuthToken();
@@ -86,7 +90,7 @@ export function DeckProvider({ children }) {
       setError('');
       setDecks((current) => current.filter((deck) => deck.id !== id));
     },
-  }), [decks, error, loadDecks, loading]);
+  }), [decks, error, loadDecks, loading, syncDeck]);
 
   return <DeckContext.Provider value={value}>{children}</DeckContext.Provider>;
 }
