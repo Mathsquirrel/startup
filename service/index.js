@@ -10,6 +10,18 @@ const app = express();
 const port = process.argv.length > 2 ? process.argv[2] : 4000;
 const server = createServer(app);
 const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+const heartbeatInterval = setInterval(() => {
+  for (const socket of webSocketServer.clients) {
+    if (socket.readyState !== WebSocket.OPEN) continue;
+    if (socket.isAlive === false) {
+      socket.terminate();
+      continue;
+    }
+    socket.isAlive = false;
+    socket.ping();
+  }
+}, 30000);
+heartbeatInterval.unref();
 const activeConnections = new Map();
 const authenticatedConnections = new Set();
 const deckRooms = new Map();
@@ -261,6 +273,11 @@ async function handleDeckSocketMessage(socket, message) {
 }
 
 webSocketServer.on('connection', (socket) => {
+  socket.isAlive = true;
+  socket.on('pong', () => {
+    socket.isAlive = true;
+  });
+
   socket.authenticationTimeout = setTimeout(() => {
     if (!socket.username) socket.close(1008, 'Authentication required');
   }, 5000);
