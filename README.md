@@ -135,4 +135,4 @@ For this deliverable I did the following. I checked the box `[x]` and added a de
 - [x] **Frontend makes WebSocket connection** - Logged-in clients connect through the Vite proxy and reconnect when the connection drops.
 - [x] **Data sent over WebSocket connection** - The service sends each user the live online status of only their friends. Friends can also share decks with each other and edit them together. Decks are only updated when manually saved
 - [x] **WebSocket data displayed** - The friends list shows each friend's current online/offline state and the live connection state. Also updates/shows shared decks in "My Decks" section
-- [x] **Application is fully functional** - Presence updates when friends connect, disconnect, log out, or become friends.
+- [x] **Application is fully functional** - Presence updates when friends connect, disconnect, log out, or become friends. Deck creation works as expected alongside sharing and editing. Public and private decks are fully functional and authentication is fully functional
